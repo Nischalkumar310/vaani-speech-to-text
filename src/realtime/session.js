@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { AudioBuffer, BYTES_PER_MS, pcmDurationMs, rmsLevel } from '../lib/audio.js';
 import { detectLanguages, joinPieces, mergeInterim, normalizeText } from '../lib/text.js';
 import { GeminiLiveClient } from '../services/gemini-live.js';
+import { MIN_WORDS } from '../../public/js/fluency.js';
 
 const BCP47 = /^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8}){0,3}$/;
 const SPEECH_RMS = 0.012;
@@ -43,7 +44,8 @@ const shortLang = (code) => (code ? String(code).split('-')[0].toLowerCase() : n
  * persistence. A socket can run many start/stop cycles ("warm" mic).
  */
 export class TranscriptionSession {
-  constructor({ socket, ownerId, config, repos, logger, createUpstream }) {
+  constructor({ socket, ownerId, config, repos, logger, createUpstream, insights }) {
+    this.insights = insights;
     this.id = crypto.randomUUID();
     this.socket = socket;
     this.ownerId = ownerId;
@@ -75,6 +77,8 @@ export class TranscriptionSession {
     this.lastAudioAt = Date.now();
     this.finalWaiters = [];
     this.readyWaiters = [];
+    this.pcm = [];
+    this.pcmBytes = 0;
     clearTimeout(this.rotateTimer);
     clearInterval(this.idleTimer);
   }
@@ -171,6 +175,11 @@ export class TranscriptionSession {
       if (this.speechStartMs == null) this.speechStartMs = Math.max(this.lastFinalEndMs, Math.round(this.audioMs - ms));
     }
     if (this.rt.replayMs > 0) this.replay.push(buf);
+    // Keep a sample of the recording for Gemini's fluency assessment.
+    if (this.insights && this.pcmBytes < this.config.insights.maxAudioMs * BYTES_PER_MS) {
+      this.pcm.push(buf);
+      this.pcmBytes += buf.length;
+    }
     // If the upstream is not writable (connecting, rotating, just dropped) keep the audio.
     if (!(this.state === 'live' && this.upstream?.ready && this.upstream.sendAudio(buf))) this.buffer.push(buf);
 
@@ -498,6 +507,15 @@ export class TranscriptionSession {
     const shouldSave = (save ?? this.startCfg?.save ?? true) && this.segments.length > 0;
     let transcription = null;
     const payload = this.snapshot();
+    let runAi = false;
+    if (this.insights && this.config.insights.enabled && payload.text) {
+      payload.insights = this.insights.heuristic({ text: payload.text, segments: payload.segments, durationMs: payload.duration_ms });
+      runAi = shouldSave && this.insights.aiEnabled && payload.insights.metrics.words >= MIN_WORDS;
+      if (runAi) payload.insights.status = 'pending';
+    }
+    const pcm = this.pcm.length ? Buffer.concat(this.pcm) : null;
+    this.pcm = [];
+    this.pcmBytes = 0;
     if (shouldSave) {
       try {
         transcription = await this.repos.transcriptions.create(this.ownerId, payload);
@@ -508,8 +526,27 @@ export class TranscriptionSession {
     }
     if (this.state !== 'closed') this.state = 'idle';
     this.send({ type: 'stopped', reason, saved: !!transcription, transcription: transcription || payload });
+    if (transcription && runAi) this.assess(transcription, pcm);
     this.log.info({ run, reason, ms: payload.duration_ms, words: payload.text.split(/\s+/).length, saved: !!transcription }, 'session stopped');
     return transcription;
+  }
+
+  /** Background Gemini assessment (listens to the audio); result is persisted and pushed to the browser. */
+  assess(t, pcm) {
+    const job = this.insights
+      .assess({ text: t.text, segments: t.segments, durationMs: t.duration_ms, pcm })
+      .catch((err) => {
+        this.log.warn({ err: err.message }, 'insights failed');
+        return { ...t.insights, status: 'failed', error: err.code === 'rate_limited' ? 'Gemini is rate limited — try again shortly.' : 'AI assessment unavailable; showing the estimate.' };
+      })
+      .then(async (ins) => {
+        await this.repos.transcriptions.setInsights(this.ownerId, t.id, ins).catch((err) => this.log.error({ err }, 'saving insights failed'));
+        this.send({ type: 'insights', id: t.id, insights: ins });
+        return ins;
+      });
+    this.pendingJobs = (this.pendingJobs || new Set()).add(job);
+    job.finally(() => this.pendingJobs.delete(job));
+    return job;
   }
 
   snapshot() {

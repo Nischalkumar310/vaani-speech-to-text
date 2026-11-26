@@ -23,7 +23,7 @@ function reject(socket, status, message) {
 }
 
 /** Attach the realtime transcription endpoint to an http.Server. */
-export function attachRealtime(server, { config, repos, logger, createUpstream }) {
+export function attachRealtime(server, { config, repos, logger, createUpstream, insights }) {
   const wss = new WebSocketServer({ noServer: true, maxPayload: config.realtime.maxFrameBytes * 2, perMessageDeflate: false });
   const sessions = new Set();
   const perOwner = new Map();
@@ -40,7 +40,7 @@ export function attachRealtime(server, { config, repos, logger, createUpstream }
   });
 
   wss.on('connection', (ws, _req, ownerId) => {
-    const session = new TranscriptionSession({ socket: ws, ownerId, config, repos, logger, createUpstream });
+    const session = new TranscriptionSession({ socket: ws, ownerId, config, repos, logger, createUpstream, insights });
     sessions.add(session);
     perOwner.set(ownerId, (perOwner.get(ownerId) || 0) + 1);
     ws.isAlive = true;
@@ -84,6 +84,9 @@ export function attachRealtime(server, { config, repos, logger, createUpstream }
     async close() {
       clearInterval(heartbeat);
       await Promise.allSettled([...sessions].map((s) => s.stop({ reason: 'shutdown' })));
+      // Let in-flight assessments finish (bounded) so they are not lost on deploy.
+      const jobs = [...sessions].flatMap((s) => [...(s.pendingJobs || [])]);
+      await Promise.race([Promise.allSettled(jobs), new Promise((r) => setTimeout(r, 8000).unref())]);
       for (const ws of wss.clients) ws.close(1001, 'server shutting down');
       await new Promise((r) => wss.close(() => r()));
     },

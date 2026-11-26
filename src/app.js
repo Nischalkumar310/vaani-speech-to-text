@@ -13,6 +13,7 @@ import { createTranscriptionRepo } from './repos/transcriptions.js';
 import { createVocabularyRepo } from './repos/vocabulary.js';
 import { createGeminiText } from './services/gemini-text.js';
 import { createTts } from './services/tts.js';
+import { createInsights } from './services/insights.js';
 import { attachRealtime } from './realtime/server.js';
 
 const publicDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
@@ -22,6 +23,7 @@ export function createServer({ config, pool, logger, fetchImpl, createUpstream }
   const repos = { transcriptions: createTranscriptionRepo(pool), vocabulary: createVocabularyRepo(pool) };
   const ai = createGeminiText(config, fetchImpl);
   const tts = createTts(config, ai, fetchImpl);
+  const insights = createInsights(config, ai);
 
   const app = express();
   app.disable('x-powered-by');
@@ -58,7 +60,7 @@ export function createServer({ config, pool, logger, fetchImpl, createUpstream }
   });
 
   const server = http.createServer(app);
-  const realtime = attachRealtime(server, { config, repos, logger, createUpstream });
+  const realtime = attachRealtime(server, { config, repos, logger, createUpstream, insights });
 
   app.use(
     '/api',
@@ -71,7 +73,7 @@ export function createServer({ config, pool, logger, fetchImpl, createUpstream }
     }),
     express.json({ limit: '2mb' }),
     identity(config),
-    apiRouter({ config, repos, ai, tts, pool, realtime }),
+    apiRouter({ config, repos, ai, tts, pool, realtime, insights }),
   );
 
   app.use(

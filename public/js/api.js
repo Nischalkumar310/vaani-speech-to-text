@@ -50,6 +50,8 @@ export const api = {
   rewrite: (id, style, save = false) => req('POST', `/api/transcriptions/${id}/rewrite`, { style, save }),
   rewriteText: (text, style) => req('POST', '/api/ai/rewrite', { text, style }),
   stats: () => req('GET', '/api/stats'),
+  profile: () => req('GET', '/api/profile'),
+  reassess: (id, ai = true) => req('POST', `/api/transcriptions/${id}/insights`, { ai }),
   vocabulary: () => req('GET', '/api/vocabulary'),
   addVocabulary: (terms) => req('POST', '/api/vocabulary', { terms }),
   removeVocabulary: (id) => req('DELETE', `/api/vocabulary/${id}`),

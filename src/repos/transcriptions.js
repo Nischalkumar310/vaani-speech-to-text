@@ -1,7 +1,7 @@
 import { countWords, detectLanguages, makeTitle, normalizeText, sanitizeTags } from '../lib/text.js';
 
 const COLS = `id, owner_id, title, text, raw_text, segments, languages, mode, source, duration_ms, word_count,
-  tags, is_favorite, created_at, updated_at, deleted_at`;
+  tags, is_favorite, insights, created_at, updated_at, deleted_at`;
 
 const SORTS = {
   created_at: 'created_at',
@@ -22,8 +22,8 @@ export function createTranscriptionRepo(pool) {
       const segments = Array.isArray(input.segments) ? input.segments : [];
       const languages = input.languages?.length ? input.languages : detectLanguages(text);
       const { rows } = await pool.query(
-        `INSERT INTO transcriptions (owner_id, title, text, raw_text, segments, languages, mode, source, duration_ms, word_count, tags, is_favorite)
-         VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7,$8,$9,$10,$11,$12) RETURNING ${COLS}`,
+        `INSERT INTO transcriptions (owner_id, title, text, raw_text, segments, languages, mode, source, duration_ms, word_count, tags, is_favorite, insights)
+         VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7,$8,$9,$10,$11,$12,$13::jsonb) RETURNING ${COLS}`,
         [
           ownerId,
           normalizeText(input.title) || makeTitle(text),
@@ -37,6 +37,7 @@ export function createTranscriptionRepo(pool) {
           countWords(text),
           sanitizeTags(input.tags),
           !!input.is_favorite,
+          input.insights ? JSON.stringify(input.insights) : null,
         ],
       );
       return rows[0];
@@ -101,6 +102,8 @@ export function createTranscriptionRepo(pool) {
         sets.push(`text = ${p(text)}`, `word_count = ${p(countWords(text))}`, `languages = ${p(detectLanguages(text))}`);
         if (patch.raw_text !== undefined) sets.push(`raw_text = ${p(patch.raw_text)}`);
         else sets.push(`raw_text = COALESCE(raw_text, text)`); // keep the original transcript on first edit
+        // The assessment described the old text; flag it so the UI can offer a re-run.
+        sets.push(`insights = CASE WHEN insights IS NULL THEN NULL ELSE insights || '{"stale": true}'::jsonb END`);
       }
       if (patch.tags !== undefined) sets.push(`tags = ${p(sanitizeTags(patch.tags))}`);
       if (patch.is_favorite !== undefined) sets.push(`is_favorite = ${p(!!patch.is_favorite)}`);
@@ -111,6 +114,25 @@ export function createTranscriptionRepo(pool) {
         params,
       );
       return rows[0] || null;
+    },
+
+    async setInsights(ownerId, id, insights) {
+      const { rows } = await pool.query(
+        `UPDATE transcriptions SET insights = $3::jsonb WHERE id = $1 AND owner_id = $2 RETURNING ${COLS}`,
+        [id, ownerId, JSON.stringify(insights)],
+      );
+      return rows[0] || null;
+    },
+
+    /** Recent assessments for the speaker profile. */
+    async insightsHistory(ownerId, limit = 100) {
+      const { rows } = await pool.query(
+        `SELECT id, title, created_at, insights FROM transcriptions
+          WHERE owner_id = $1 AND deleted_at IS NULL AND insights IS NOT NULL AND insights->>'status' = 'ready'
+          ORDER BY created_at DESC LIMIT $2`,
+        [ownerId, limit],
+      );
+      return rows;
     },
 
     async softDelete(ownerId, ids) {

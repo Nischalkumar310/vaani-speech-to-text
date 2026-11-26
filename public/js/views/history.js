@@ -1,12 +1,22 @@
 import { $, $$, h, icon, toast, openMenu, modal, confirmDialog, copyText, debounce, download, fmtDuration, relTime, plural, langLabel, isTyping } from '../ui.js';
 import { api } from '../api.js';
 import { speak } from '../tts.js';
+import { renderInsights, renderProfile } from './insights.js';
+import { applyTheme, scopeTheme } from '../lang-theme.js';
+
+/** Theme key for a stored transcription's languages. */
+const themeOf = (langs = []) => {
+  const base = langs.map((l) => l.split('-')[0]);
+  if (base.includes('hi') && base.includes('en')) return 'mix';
+  return base[0] || 'idle';
+};
 
 const PAGE = 25;
 
 export function createHistory({ getConfig, navigate }) {
   const el = {
     stats: $('#stats'),
+    profile: $('#profile'),
     list: $('#h-list'),
     detail: $('#detail'),
     body: $('.hist-body'),
@@ -57,6 +67,10 @@ export function createHistory({ getConfig, navigate }) {
   }
 
   async function loadStats() {
+    api
+      .profile()
+      .then((p) => el.profile.replaceChildren(renderProfile(p)))
+      .catch(() => {});
     try {
       const s = await api.stats();
       renderStats(s);
@@ -196,6 +210,7 @@ export function createHistory({ getConfig, navigate }) {
             icon('i-star', 18),
           ),
     );
+    scopeTheme(li, themeOf(t.languages));
     return li;
   }
 
@@ -232,6 +247,33 @@ export function createHistory({ getConfig, navigate }) {
 
   function renderDetail(t) {
     const trashed = !!t.deleted_at;
+    const theme = themeOf(t.languages);
+    scopeTheme(el.detail, theme);
+    applyTheme(theme);
+    const insBox = h('div.detail-insights');
+    const drawInsights = (ins) => {
+      const cfg = getConfig();
+      if (!ins) {
+        insBox.replaceChildren(
+          trashed || !t.text
+            ? ''
+            : h('button.btn.ghost', { on: { click: () => reassess(cfg?.insights?.ai) } }, icon('i-sparkle', 14), 'Assess my fluency'),
+        );
+        return;
+      }
+      insBox.replaceChildren(renderInsights(ins, { compact: true, onReassess: trashed ? null : () => reassess(cfg?.insights?.ai) }));
+    };
+    const reassess = async (ai) => {
+      drawInsights({ ...(current.insights || { languages: [], metrics: {}, source: 'heuristic' }), status: 'pending', summary: current.insights?.summary || 'Assessing…' });
+      try {
+        current = await api.reassess(t.id, !!ai);
+        drawInsights(current.insights);
+        patchItem(current);
+      } catch (err) {
+        toast(err.message, { error: true });
+        drawInsights(current.insights);
+      }
+    };
     const saveState = h('span.save-state', `Edited ${relTime(t.updated_at)}`);
     let current = t;
     const persist = async (patch) => {
@@ -335,6 +377,7 @@ export function createHistory({ getConfig, navigate }) {
       h('div.row', ...actions),
       text,
       h('div.row', { style: { alignItems: 'flex-start' } }, h('div', { style: { flex: 1 } }, tagWrap), saveState),
+      insBox,
       t.raw_text && t.raw_text !== t.text
         ? h('details', h('summary', { style: { cursor: 'pointer', color: 'var(--text-2)', fontSize: '13.5px' } }, 'Original transcript'), h('div.original', t.raw_text))
         : null,
@@ -354,6 +397,7 @@ export function createHistory({ getConfig, navigate }) {
         : null,
       ].filter(Boolean),
     );
+    drawInsights(t.insights);
   }
   const fmtTs = (ms = 0) => {
     const s = Math.floor(ms / 1000);

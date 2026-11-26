@@ -100,6 +100,8 @@ const idParam = (req) => {
   return req.params.id;
 };
 
+const avg = (a) => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : 0);
+
 const safeName = (s) => (s || 'transcription').replace(/[^\p{L}\p{N}\- _]/gu, '').trim().slice(0, 60).replace(/\s+/g, '-') || 'transcription';
 
 function attachment(res, name, ext, type, body) {
@@ -109,7 +111,7 @@ function attachment(res, name, ext, type, body) {
   res.send(body);
 }
 
-export function apiRouter({ config, repos, ai, tts, pool, realtime }) {
+export function apiRouter({ config, repos, ai, tts, pool, realtime, insights }) {
   const r = express.Router();
   const max = config.limits.maxTextChars;
   const aiLimiter = rateLimit({
@@ -142,6 +144,7 @@ export function apiRouter({ config, repos, ai, tts, pool, realtime }) {
       languages: LANGS.map(([code, label]) => ({ code, label })),
       styles: Object.entries(STYLES).map(([id, s]) => ({ id, label: s.label })),
       tts: { providers: tts.providers() },
+      insights: { enabled: config.insights.enabled, ai: insights.aiEnabled, model: config.insights.model },
       limits: { maxSessionMs: config.realtime.maxSessionMs, maxTextChars: max },
       wsPath: '/ws/transcribe',
     });
@@ -253,6 +256,79 @@ export function apiRouter({ config, repos, ai, tts, pool, realtime }) {
       return res.json({ style, text, transcription: updated });
     }
     res.json({ style, text });
+  });
+
+  // (Re)assess fluency for a stored transcription. Audio is not stored, so Gemini judges the text.
+  r.post('/transcriptions/:id/insights', aiLimiter, async (req, res) => {
+    const id = idParam(req);
+    const { ai: useAi = true } = parse(z.object({ ai: z.boolean().optional() }).strict(), req.body ?? {});
+    const row = await repos.transcriptions.get(req.ownerId, id);
+    if (!row) throw notFound('Transcription not found');
+    if (!row.text.trim()) throw badRequest('Transcription is empty');
+    // After manual edits the segments no longer match the text.
+    const input = { text: row.text, segments: row.raw_text ? undefined : row.segments, durationMs: row.duration_ms };
+    let result;
+    if (useAi && insights.aiEnabled) {
+      try {
+        result = await insights.assess(input);
+      } catch (err) {
+        result = { ...insights.heuristic(input), status: 'ready', error: 'AI assessment unavailable; showing the estimate.' };
+        if (err.status === 429) result.error = 'Gemini is rate limited — showing the estimate.';
+      }
+    } else result = insights.heuristic(input);
+    const updated = await repos.transcriptions.setInsights(req.ownerId, id, result);
+    res.json(updated);
+  });
+
+  // Speaker profile: fluency per language across sessions.
+  r.get('/profile', async (req, res) => {
+    const rows = await repos.transcriptions.insightsHistory(req.ownerId, 200);
+    const langs = new Map();
+    let wpmSum = 0;
+    let wpmN = 0;
+    let fillerSum = 0;
+    let switches = 0;
+    for (const row of rows) {
+      const ins = row.insights;
+      if (ins.metrics?.wpm) {
+        wpmSum += ins.metrics.wpm;
+        wpmN++;
+      }
+      fillerSum += ins.metrics?.fillerRate || 0;
+      switches += ins.metrics?.codeSwitches || 0;
+      for (const l of ins.languages || []) {
+        if (!l.enough || l.score == null) continue;
+        if (!langs.has(l.code)) langs.set(l.code, { code: l.code, name: l.name, sessions: 0, words: 0, scores: [], latest: null });
+        const e = langs.get(l.code);
+        e.sessions++;
+        e.words += l.words || 0;
+        e.scores.push({ at: row.created_at, score: l.score, source: ins.source });
+        if (!e.latest) e.latest = { level: l.level, cefr: l.cefr, score: l.score, source: ins.source, at: row.created_at, id: row.id };
+      }
+    }
+    const languages = [...langs.values()]
+      .map((e) => {
+        // Weight AI (audio) assessments higher than transcript-only estimates.
+        let num = 0;
+        let den = 0;
+        for (const s of e.scores) {
+          const w = s.source === 'gemini-audio' ? 3 : s.source === 'gemini-text' ? 2 : 1;
+          num += s.score * w;
+          den += w;
+        }
+        const scores = e.scores.slice(0, 20).reverse();
+        const half = Math.floor(scores.length / 2);
+        const trend = scores.length >= 4 ? Math.round(avg(scores.slice(half).map((x) => x.score)) - avg(scores.slice(0, half).map((x) => x.score))) : 0;
+        return { code: e.code, name: e.name, sessions: e.sessions, words: e.words, score: Math.round(num / den), latest: e.latest, trend, history: scores };
+      })
+      .sort((a, b) => b.words - a.words);
+    res.json({
+      sessions: rows.length,
+      avgWpm: wpmN ? Math.round(wpmSum / wpmN) : 0,
+      avgFillerRate: rows.length ? Math.round((fillerSum / rows.length) * 10) / 10 : 0,
+      codeSwitches: switches,
+      languages,
+    });
   });
 
   r.get('/stats', async (req, res) => {

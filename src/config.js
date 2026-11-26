@@ -58,6 +58,13 @@ export function loadConfig(env = process.env) {
       maxControlMessagesPerSec: int(env.RT_MAX_CONTROL_PER_SEC, 50),
     },
 
+    insights: {
+      enabled: bool(env.INSIGHTS_ENABLED, true),
+      ai: bool(env.INSIGHTS_AI, true), // Gemini listens to the recording and grades fluency
+      model: env.INSIGHTS_MODEL || env.GEMINI_TEXT_MODEL || 'gemini-3.5-flash',
+      maxAudioMs: int(env.INSIGHTS_MAX_AUDIO_MS, 4 * 60 * 1000),
+    },
+
     tts: {
       piperUrl: env.PIPER_URL || '',
       geminiEnabled: bool(env.TTS_GEMINI_ENABLED, true),

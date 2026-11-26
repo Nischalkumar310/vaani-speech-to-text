@@ -21,6 +21,7 @@ export async function startStack(env = {}, { fetchImpl, withMock = true } = {}) 
     GEMINI_API_KEY: 'test-key',
     GEMINI_LIVE_URL: mock?.url || 'ws://127.0.0.1:1/none',
     GEMINI_API_BASE: 'http://gemini.test/v1beta',
+    INSIGHTS_AI: 'false', // enabled explicitly in the insights tests
     RT_FINALIZE_TIMEOUT_MS: '600',
     RT_RECONNECT_BASE_MS: '30',
     RT_SETUP_TIMEOUT_MS: '1500',

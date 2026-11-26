@@ -12,12 +12,14 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
       rel="stylesheet"
-      href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter+Tight:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Noto+Sans+Devanagari:wght@400;500;600&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter+Tight:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Noto+Sans+Devanagari:wght@400;500;600&family=Noto+Sans+Tamil:wght@500&family=Noto+Sans+Bengali:wght@500&family=Noto+Sans+Telugu:wght@500&display=swap"
     />
     <link rel="stylesheet" href="/css/app.css" />
     <script type="module" src="/js/main.js"></script>
   </head>
   <body>
+    <div class="aurora" aria-hidden="true"><i class="blob a"></i><i class="blob b"></i><i class="blob c"></i><div class="grain"></div></div>
+    <div class="watermark" id="watermark" aria-hidden="true"></div>
     <a class="skip" href="#main">Skip to content</a>
     <header class="topbar">
       <a class="brand" href="#/dictate" aria-label="Vaani home">
@@ -55,9 +57,15 @@
             </div>
           </div>
 
+          <div class="langbar" id="langbar" aria-live="polite">
+            <div class="now-speaking"><span class="ns-label">Now speaking</span><b id="ns-lang">—</b></div>
+            <div class="mixbar" id="mixbar" aria-label="Language mix"></div>
+            <div class="live-stats" id="live-stats"></div>
+          </div>
+
           <article class="canvas" id="canvas" aria-live="polite" aria-label="Live transcript">
             <div class="canvas-empty" id="canvas-empty">
-              <p class="hero">Speak <em>naturally</em>.<br /><span lang="hi">हिंदी</span>, English, <em>ya dono.</em></p>
+              <p class="hero" id="hero"><span class="hero-1">Speak <em>naturally</em>.</span><br /><span class="hero-2"><span lang="hi">हिंदी</span>, English, <em>ya dono.</em></span></p>
               <p class="hint" id="hint-line"><kbd>Space</kbd> to start · <kbd>Esc</kbd> to discard · <kbd>⌘/Ctrl</kbd>+<kbd>Enter</kbd> to finish</p>
             </div>
             <div class="transcript" id="transcript" hidden><span class="final" id="t-final"></span><span class="interim" id="t-interim"></span><span class="caret" id="caret"></span></div>
@@ -80,22 +88,27 @@
               <span class="timer mono" id="timer">00:00</span>
               <span class="status" id="status">Ready</span>
             </div>
-            <button class="mic" id="mic" aria-label="Start dictation (Space)" aria-pressed="false">
-              <span class="mic-ring" aria-hidden="true"></span>
-              <svg viewBox="0 0 24 24" width="30" height="30" class="mic-icon" aria-hidden="true"><use href="#i-mic" /></svg>
-              <svg viewBox="0 0 24 24" width="26" height="26" class="stop-icon" aria-hidden="true"><use href="#i-stop" /></svg>
-            </button>
+            <div class="mic-wrap">
+              <canvas id="orb" aria-hidden="true"></canvas>
+              <button class="mic" id="mic" aria-label="Start dictation (Space)" aria-pressed="false">
+                <span class="mic-ring" aria-hidden="true"></span>
+                <svg viewBox="0 0 24 24" width="30" height="30" class="mic-icon" aria-hidden="true"><use href="#i-mic" /></svg>
+                <svg viewBox="0 0 24 24" width="26" height="26" class="stop-icon" aria-hidden="true"><use href="#i-stop" /></svg>
+              </button>
+            </div>
             <div class="dock-meta right">
               <canvas id="wave" width="240" height="40" aria-hidden="true"></canvas>
               <span class="mono words" id="words">0 words</span>
             </div>
           </div>
+          <div id="insights-mount"></div>
         </div>
       </section>
 
       <!-- ============================== HISTORY ============================== -->
       <section class="view" id="view-history" data-view="history" hidden>
         <div class="history">
+          <div class="profile-wrap" id="profile"></div>
           <div class="stats" id="stats"></div>
           <div class="hist-toolbar">
             <label class="search">

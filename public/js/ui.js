@@ -19,7 +19,9 @@ export function h(tag, props = {}, ...children) {
     if (v == null || v === false || k === 'svg') continue;
     if (k === 'on') for (const [ev, fn] of Object.entries(v)) el.addEventListener(ev, fn);
     else if (k === 'class') el.classList.add(...String(v).split(/\s+/).filter(Boolean));
-    else if (k === 'style' && typeof v === 'object') Object.assign(el.style, v);
+    else if (k === 'style' && typeof v === 'object') {
+      for (const [sk, sv] of Object.entries(v)) sk.startsWith('--') ? el.style.setProperty(sk, sv) : (el.style[sk] = sv);
+    }
     else if (k === 'dataset') Object.assign(el.dataset, v);
     else if (k in el && k !== 'list' && !(el instanceof SVGElement)) el[k] = v;
     else el.setAttribute(k, v === true ? '' : v);

@@ -3,6 +3,13 @@ import { api } from '../api.js';
 import { settings, LANG_PRESETS } from '../settings.js';
 import { Recorder } from '../recorder.js';
 import { speak, stop as stopSpeaking } from '../tts.js';
+import { tokenize, liveMix, analyze } from '../fluency.js';
+import { applyTheme, themeFromMix, themeFor, nativeName, langColor, THEMES } from '../lang-theme.js';
+import { Orb } from '../orb.js';
+import { renderInsights } from './insights.js';
+
+const HERO_CYCLE = ['mix', 'hi', 'en', 'ta', 'bn', 'te'];
+const PRESET_THEME = { auto: null, hinglish: 'mix', hi: 'hi', en: 'en' };
 
 /**
  * Dictation controller.
@@ -24,7 +31,21 @@ export function createDictate({ client, getConfig }) {
     savedNote: $('#saved-note'),
     langChips: $('#lang-chips'),
     hint: $('#hint-line'),
+    langbar: $('#langbar'),
+    nsLang: $('#ns-lang'),
+    mixbar: $('#mixbar'),
+    liveStats: $('#live-stats'),
+    insights: $('#insights-mount'),
+    hero: $('#hero'),
   };
+  const orb = new Orb($('#orb'));
+  let finalTokens = [];
+  let interimWords = [];
+  let themeHold = 0;
+  let pendingTheme = null;
+  let statsAt = 0;
+  let heroTimer = null;
+  let heroIdx = 0;
   let phase = 'idle';
   let recorder = null;
   let startedAt = 0;
@@ -77,32 +98,176 @@ export function createDictate({ client, getConfig }) {
   }
 
   // ---------------------------------------------------------- transcript render
+  const wordSpan = (t, fresh, delay = 0) =>
+    h('span.w', { class: fresh ? 'new' : '', dataset: { lang: t.lang || '' }, style: { '--lc': langColor(t.lang), animationDelay: fresh ? `${delay}ms` : null } }, t.w);
+
   function render() {
     const segs = client.segments;
     const show = phase !== 'idle' || !!last || segs.length || client.interim;
     el.empty.hidden = !!show;
     el.transcript.hidden = !show;
-    // Append only new segments so earlier text never re-flows/flickers.
+    if (show) stopHero();
+    // Append only new final segments so earlier text never re-flows or re-animates.
     if (renderedSegments > segs.length) {
       el.final.replaceChildren();
+      finalTokens = [];
       renderedSegments = 0;
     }
     for (; renderedSegments < segs.length; renderedSegments++) {
-      const t = segs[renderedSegments].text;
-      el.final.append(h('span.seg-new', (renderedSegments ? ' ' : '') + t));
+      const seg = segs[renderedSegments];
+      const toks = tokenize(seg.text, seg.language ? String(seg.language).split('-')[0] : undefined);
+      // Words already shown as interim don't animate again when they settle.
+      const settled = interimWords.length;
+      toks.forEach((t, i) => {
+        if (finalTokens.length || i) el.final.append(' ');
+        el.final.append(wordSpan(t, i >= settled, (i - settled) * 22));
+      });
+      finalTokens.push(...toks);
+      interimWords = [];
+      el.interim.replaceChildren();
     }
-    el.interim.textContent = client.interim || '';
-    const n = countWords(client.fullText);
+    renderInterim(client.interim || '');
+    const n = finalTokens.length + interimWords.length;
     el.words.textContent = plural(n, 'word');
     el.canvas.scrollTop = el.canvas.scrollHeight;
+    updateLanguage();
   }
+
+  function renderInterim(text) {
+    const toks = tokenize(text);
+    // Keep the stable prefix; only words that changed get re-rendered (and animated).
+    let same = 0;
+    while (same < toks.length && same < interimWords.length && toks[same].w === interimWords[same].w) same++;
+    const kids = [...el.interim.childNodes].filter((n) => n.nodeType === 1);
+    kids.slice(same).forEach((k) => {
+      k.previousSibling?.nodeType === 3 && k.previousSibling.remove();
+      k.remove();
+    });
+    toks.slice(same).forEach((t, i) => {
+      if (finalTokens.length || same + i) el.interim.append(' ');
+      el.interim.append(wordSpan(t, true, i * 30));
+    });
+    interimWords = toks;
+  }
+
+  function updateLanguage() {
+    const all = [...finalTokens, ...interimWords];
+    const live = phase !== 'idle';
+    el.langbar.classList.toggle('show', all.length > 0);
+    if (!all.length) return;
+    // Theme follows the most recent words, so it shifts as the speaker switches language.
+    const next = themeFromMix(liveMix(all, 12));
+    if (next) setThemeSoon(next);
+    // Overall mix bar
+    const totals = {};
+    for (const t of all) if (t.lang && !t.filler) totals[t.lang] = (totals[t.lang] || 0) + 1;
+    const sum = Object.values(totals).reduce((a, b) => a + b, 0) || 1;
+    const parts = Object.entries(totals).sort((a, b) => b[1] - a[1]);
+    let bar = el.mixbar.querySelector('.bar');
+    if (!bar) {
+      bar = h('div.bar');
+      el.mixbar.replaceChildren(bar, h('div.legend'));
+    }
+    const existing = new Map([...bar.children].map((c) => [c.dataset.lang, c]));
+    for (const [rank, [code, n]] of parts.entries()) {
+      let seg = existing.get(code);
+      if (!seg) {
+        seg = h('i', { dataset: { lang: code }, style: { width: '0%', background: langColor(code) } });
+        bar.append(seg);
+      }
+      existing.delete(code);
+      seg.style.order = rank;
+      seg.title = `${themeFor(code).name}: ${Math.round((n / sum) * 100)}%`;
+      requestAnimationFrame(() => (seg.style.width = `${(n / sum) * 100}%`));
+    }
+    existing.forEach((c) => c.remove());
+    el.mixbar.querySelector('.legend').replaceChildren(
+      ...parts.slice(0, 4).map(([code, n]) => h('span', { style: { '--c': langColor(code) } }, `${nativeName(code)} ${Math.round((n / sum) * 100)}%`)),
+    );
+    // Live delivery stats (throttled)
+    const now = performance.now();
+    if (now - statsAt > 400 || !live) {
+      statsAt = now;
+      const elapsed = live ? now - startedAt : last?.duration_ms || 0;
+      const a = analyze({ text: all.map((t) => t.w).join(' '), durationMs: elapsed });
+      el.liveStats.replaceChildren(
+        h('div', h('b', a.wpm ? String(a.wpm) : '—'), 'wpm'),
+        h('div', h('b', String(a.fillers)), 'fillers'),
+        h('div', h('b', String(a.codeSwitches)), 'switches'),
+      );
+    }
+  }
+
+  function setThemeSoon(code) {
+    pendingTheme = code;
+    const now = performance.now();
+    if (now < themeHold) return;
+    commitTheme();
+  }
+  function commitTheme() {
+    if (!pendingTheme) return;
+    const code = pendingTheme;
+    pendingTheme = null;
+    if (document.documentElement.dataset.lang !== code) {
+      applyTheme(code);
+      el.nsLang.textContent = nativeName(code === 'mix' ? 'mix' : code);
+      el.nsLang.classList.remove('swap');
+      void el.nsLang.offsetWidth;
+      el.nsLang.classList.add('swap');
+      themeHold = performance.now() + 1400; // avoid flicker on single borrowed words
+      setTimeout(commitTheme, 1450);
+    }
+  }
+
+  // ---------------------------------------------------------- idle hero: cycles through languages
+  function idleTheme() {
+    return PRESET_THEME[settings.get('langPreset')] ?? null;
+  }
+  function setHero(code) {
+    const t = THEMES[code] || THEMES.idle;
+    if (!t.hero) return;
+    el.hero.classList.add('swap');
+    setTimeout(() => {
+      // Static, trusted markup from THEMES (no user content).
+      el.hero.innerHTML = `<span class="hero-1">${t.hero[0]}</span><br /><span class="hero-2">${t.hero[1]}</span>`;
+      el.hero.classList.remove('swap');
+    }, 380);
+  }
+  function startHero() {
+    stopHero();
+    const fixed = idleTheme();
+    if (fixed) {
+      applyTheme(fixed);
+      setHero(fixed);
+      return;
+    }
+    applyTheme('idle');
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    heroIdx = 0;
+    heroTimer = setInterval(() => {
+      if (document.hidden || phase !== 'idle' || !el.transcript.hidden) return;
+      const code = HERO_CYCLE[heroIdx++ % HERO_CYCLE.length];
+      applyTheme(code);
+      setHero(code);
+    }, 3600);
+  }
+  function stopHero() {
+    clearInterval(heroTimer);
+    heroTimer = null;
+  }
+
   const countWords = (t) => (t.trim() ? t.trim().split(/\s+/).length : 0);
 
   function clearTranscript() {
     client.resetTranscript();
     renderedSegments = 0;
+    finalTokens = [];
+    interimWords = [];
     el.final.replaceChildren();
-    el.interim.textContent = '';
+    el.interim.replaceChildren();
+    el.mixbar.replaceChildren();
+    el.liveStats.replaceChildren();
+    el.insights.replaceChildren();
     last = null;
     el.result.hidden = true;
     render();
@@ -130,6 +295,13 @@ export function createDictate({ client, getConfig }) {
     if (phase === 'arming') teardown('error');
   });
   client.on('stopped', (m) => onStopped(m));
+  client.on('insights', (m) => {
+    if (last && m.id === last.id) {
+      last = { ...last, insights: m.insights };
+      showInsights();
+      if (m.insights.status === 'ready' && m.insights.source === 'gemini-audio') toast('Gemini finished listening — fluency report ready');
+    }
+  });
   client.on('disconnected', ({ wasLive }) => {
     if (wasLive && phase !== 'idle') {
       toast('Connection lost — your words so far were autosaved.', { error: true });
@@ -150,8 +322,10 @@ export function createDictate({ client, getConfig }) {
       toast('This browser cannot capture microphone audio. Try Chrome, Edge, Safari or Firefox.', { error: true });
       return;
     }
+    stopHero();
     clearTranscript();
     phase = 'arming';
+    if (idleTheme()) applyTheme(idleTheme());
     el.mic.classList.add('busy');
     el.mic.classList.remove('hold-hint');
     setStatus('Starting microphone…');
@@ -179,6 +353,8 @@ export function createDictate({ client, getConfig }) {
     }
     // Mic is hot; audio is already flowing. Start the Gemini session in parallel.
     startedAt = performance.now();
+    orb.attach(recorder.analyser);
+    document.body.classList.add('is-live');
     tick = setInterval(() => (el.timer.textContent = fmtClock(performance.now() - startedAt)), 250);
     drawWave();
     setStatus('Connecting to Gemini…');
@@ -241,6 +417,7 @@ export function createDictate({ client, getConfig }) {
     teardown('cancelled');
     clearTranscript();
     setStatus('Discarded');
+    startHero();
   }
 
   function teardown(reason) {
@@ -250,6 +427,8 @@ export function createDictate({ client, getConfig }) {
     recorder = null;
     phase = 'idle';
     level = 0;
+    orb.attach(null);
+    document.body.classList.remove('is-live');
     el.mic.style.setProperty('--level', 0);
     el.mic.classList.remove('live', 'busy');
     el.mic.setAttribute('aria-pressed', 'false');
@@ -266,10 +445,13 @@ export function createDictate({ client, getConfig }) {
     if (!t?.text) {
       setStatus(m.reason === 'idle' ? 'Stopped (no audio)' : 'Nothing was heard');
       clearTranscript();
+      startHero();
       return;
     }
     last = { ...t, saved: m.saved };
     render();
+    updateLanguage();
+    showInsights();
     el.result.hidden = false;
     el.savedNote.classList.toggle('unsaved', !m.saved);
     el.savedNote.textContent = m.saved ? `Saved to history · ${plural(t.word_count ?? countWords(t.text), 'word')}` : 'Not saved';
@@ -294,10 +476,36 @@ export function createDictate({ client, getConfig }) {
   }
 
   function showText(text) {
-    el.final.replaceChildren(h('span.seg-new', text));
-    el.interim.textContent = '';
+    const toks = tokenize(text);
+    el.final.replaceChildren(...toks.flatMap((t, i) => [i ? ' ' : '', wordSpan(t, true, i * 12)]));
+    el.interim.replaceChildren();
+    finalTokens = toks;
+    interimWords = [];
     renderedSegments = Infinity;
-    el.words.textContent = plural(countWords(text), 'word');
+    el.words.textContent = plural(toks.length, 'word');
+    updateLanguage();
+  }
+
+  function showInsights() {
+    if (!last?.insights) return el.insights.replaceChildren();
+    const node = renderInsights(last.insights, {
+      onReassess:
+        last.saved && getConfig()?.insights?.ai
+          ? async () => {
+              last = { ...last, insights: { ...last.insights, status: 'pending' } };
+              showInsights();
+              try {
+                const u = await api.reassess(last.id);
+                last = { ...last, insights: u.insights };
+              } catch (err) {
+                toast(err.message, { error: true });
+                last = { ...last, insights: { ...last.insights, status: 'ready' } };
+              }
+              showInsights();
+            }
+          : null,
+    });
+    el.insights.replaceChildren(node);
   }
 
   // ---------------------------------------------------------- waveform
@@ -427,13 +635,19 @@ export function createDictate({ client, getConfig }) {
 
   renderControls();
   render();
+  settings.subscribe((_s, patch) => {
+    if ('langPreset' in patch && phase === 'idle' && el.transcript.hidden) startHero();
+  });
 
   return {
     activate() {
+      if (phase === 'idle' && el.transcript.hidden) startHero();
+      else if (finalTokens.length) applyTheme(themeFromMix(liveMix(finalTokens, 40)) || 'idle');
       document.addEventListener('keydown', onKeyDown);
       document.addEventListener('keyup', onKeyUp);
     },
     deactivate() {
+      stopHero();
       document.removeEventListener('keydown', onKeyDown);
       document.removeEventListener('keyup', onKeyUp);
       if (phase === 'live' || phase === 'arming') finish();

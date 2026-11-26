@@ -41,14 +41,15 @@ export function createGeminiText(cfg, fetchImpl = globalThis.fetch) {
     get enabled() {
       return !!g.apiKey;
     },
-    async generate({ system, prompt, model = g.textModel, temperature = 0.2, responseMimeType, responseModalities, speechConfig }) {
+    async generate({ system, prompt, parts, model = g.textModel, temperature = 0.2, responseMimeType, responseSchema, responseModalities, speechConfig }) {
       if (!g.apiKey) throw unavailable('GEMINI_API_KEY is not configured on the server');
       const body = {
-        contents: [{ role: 'user', parts: [{ text: prompt }] }],
+        contents: [{ role: 'user', parts: parts || [{ text: prompt }] }],
         generationConfig: { temperature },
       };
       if (system) body.systemInstruction = { parts: [{ text: system }] };
       if (responseMimeType) body.generationConfig.responseMimeType = responseMimeType;
+      if (responseSchema) body.generationConfig.responseSchema = responseSchema;
       if (responseModalities) body.generationConfig.responseModalities = responseModalities;
       if (speechConfig) body.generationConfig.speechConfig = speechConfig;
       const ctrl = new AbortController();

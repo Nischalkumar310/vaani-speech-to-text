@@ -219,6 +219,58 @@ describe('browser end-to-end', { skip }, () => {
     }
   });
 
+  test('UI theme follows the language being spoken; words are tagged per language', async () => {
+    await page.keyboard.press('Space');
+    await page.waitForSelector('#langbar.show', { timeout: 15000 });
+    await page.waitForFunction(() => document.querySelectorAll('#t-final .w[data-lang="hi"]').length > 0, null, { timeout: 15000 });
+    const seen = new Set([await page.getAttribute('html', 'data-lang')]);
+    for (let i = 0; i < 20 && !(seen.has('en') || seen.has('mix')); i++) {
+      await page.waitForTimeout(500);
+      seen.add(await page.getAttribute('html', 'data-lang'));
+    }
+    assert.ok(seen.has('hi') || seen.has('mix'), `themes seen: ${[...seen]}`);
+    assert.ok(seen.has('en') || seen.has('mix'), `themes seen: ${[...seen]}`);
+    assert.ok((await page.locator('#t-final .w[data-lang="en"]').count()) > 0);
+    assert.match(await page.textContent('#mixbar .legend'), /हिंदी \d+%/);
+    const accent = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim());
+    assert.ok(accent.length > 0);
+    await page.keyboard.press('Escape');
+  });
+
+  test('stopping shows speech insights with per-language fluency cards', async () => {
+    s.mock.setBehavior({ script: [...SCRIPT, ...SCRIPT, ...SCRIPT], msPerWord: 120, vadSilenceMs: 400 });
+    await page.keyboard.press('Space');
+    await page.waitForFunction(() => document.querySelectorAll('#t-final .w').length > 30, null, { timeout: 30000 });
+    await page.keyboard.press('Space');
+    await page.waitForSelector('.insights .lang-card', { timeout: 15000 });
+    const cards = await page.locator('.insights .lang-card').count();
+    assert.ok(cards >= 2, `cards=${cards}`);
+    assert.match(await page.textContent('.insights'), /words \/ min/);
+    assert.ok((await page.locator('.insights .ring').count()) >= 1, 'at least one language graded');
+    // the mic stays visible above the report
+    const micBox = await page.locator('#mic').boundingBox();
+    const insBox = await page.locator('.insights').boundingBox();
+    assert.ok(micBox.y < insBox.y);
+  });
+
+  test('History shows the language profile after an assessed dictation', async () => {
+    s.mock.setBehavior({ script: [...SCRIPT, ...SCRIPT, ...SCRIPT], msPerWord: 120, vadSilenceMs: 400 });
+    await page.keyboard.press('Space');
+    await page.waitForFunction(() => document.querySelectorAll('#t-final .w').length > 30, null, { timeout: 30000 });
+    await page.keyboard.press('Space');
+    await page.waitForSelector('.insights');
+    await goTo(page, 'history');
+    await page.waitForSelector('.profile .profile-lang', { timeout: 8000 });
+    assert.match(await page.textContent('.profile'), /Native-like|Fluent|Intermediate|Beginner/);
+    await page.click('.item');
+    await page.waitForSelector('.detail .insights');
+  });
+
+  test('idle screen cycles the theme through languages', async () => {
+    const first = await page.getAttribute('html', 'data-lang');
+    await page.waitForFunction((f) => document.documentElement.dataset.lang !== f, first, { timeout: 9000 });
+  });
+
   test('mobile viewport renders without horizontal overflow', async () => {
     await page.setViewportSize({ width: 390, height: 800 });
     for (const r of ['dictate', 'history', 'settings']) {
