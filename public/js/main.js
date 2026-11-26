@@ -52,6 +52,9 @@ function route() {
   const key = views[name] ? name : 'dictate';
   if (current && current !== key) views[current].deactivate();
   $$('.view').forEach((v) => (v.hidden = v.dataset.view !== key));
+  // Don't leave keyboard focus inside a view that just became hidden (it would swallow shortcuts).
+  const active = document.activeElement;
+  if (active && active !== document.body && active.closest('.view')?.hidden) active.blur();
   $$('.tabs a').forEach((a) => a.classList.toggle('active', a.dataset.route === key));
   const wasCurrent = current === key;
   current = key;

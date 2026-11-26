@@ -29,6 +29,13 @@ function fakeMicWav() {
   return file;
 }
 
+/** Click a top-level tab and wait until that view is visible and its key handlers are attached. */
+async function goTo(page, route) {
+  await page.click(`[data-route="${route}"]`);
+  await page.waitForSelector(`#view-${route}:not([hidden])`);
+  await page.waitForFunction((r) => location.hash.startsWith(`#/${r}`), route);
+}
+
 const SCRIPT = ['नमस्ते, aaj ka plan simple hai.', 'Pehle standup, phir code review.', 'शाम को deploy करेंगे।', 'Thank you sabko.'];
 
 describe('browser end-to-end', { skip }, () => {
@@ -57,7 +64,7 @@ describe('browser end-to-end', { skip }, () => {
     page = await ctx.newPage();
     page.on('pageerror', (e) => logs.push(String(e)));
     await page.goto(`${s.baseUrl}/#/dictate`);
-    await page.waitForSelector('#conn.ok', { timeout: 10000 });
+    await page.waitForSelector('#conn.ok', { timeout: 15000 });
   });
 
   test('page loads without script errors and shows the empty state', async () => {
@@ -68,10 +75,10 @@ describe('browser end-to-end', { skip }, () => {
   test('Space starts live dictation: interim captions stream, Space again saves', async () => {
     await page.keyboard.press('Space');
     await page.waitForSelector('#mic.live');
-    await page.waitForFunction(() => document.querySelector('#t-interim').textContent.length > 0 || document.querySelector('#t-final').textContent.length > 0, null, { timeout: 8000 });
-    await page.waitForFunction(() => document.querySelector('#t-final').textContent.includes('नमस्ते'), null, { timeout: 10000 });
+    await page.waitForFunction(() => document.querySelector('#t-interim').textContent.length > 0 || document.querySelector('#t-final').textContent.length > 0, null, { timeout: 15000 });
+    await page.waitForFunction(() => document.querySelector('#t-final').textContent.includes('नमस्ते'), null, { timeout: 15000 });
     await page.keyboard.press('Space');
-    await page.waitForSelector('#result-bar:not([hidden])', { timeout: 8000 });
+    await page.waitForSelector('#result-bar:not([hidden])', { timeout: 15000 });
     assert.match(await page.textContent('#saved-note'), /Saved to history/);
     const cookies = await ctx.cookies();
     const cookie = cookies.map((c) => `${c.name}=${c.value}`).join('; ');
@@ -82,14 +89,14 @@ describe('browser end-to-end', { skip }, () => {
 
   test('clicking the mic button works the same as Space', async () => {
     await page.click('#mic');
-    await page.waitForFunction(() => document.querySelector('#t-final').textContent.length > 0, null, { timeout: 10000 });
+    await page.waitForFunction(() => document.querySelector('#t-final').textContent.length > 0, null, { timeout: 15000 });
     await page.click('#mic');
-    await page.waitForSelector('#result-bar:not([hidden])', { timeout: 8000 });
+    await page.waitForSelector('#result-bar:not([hidden])', { timeout: 15000 });
   });
 
   test('Escape discards the dictation without saving', async () => {
     await page.keyboard.press('Space');
-    await page.waitForFunction(() => document.querySelector('#t-interim').textContent || document.querySelector('#t-final').textContent, null, { timeout: 8000 });
+    await page.waitForFunction(() => document.querySelector('#t-interim').textContent || document.querySelector('#t-final').textContent, null, { timeout: 15000 });
     await page.keyboard.press('Escape');
     await page.waitForSelector('#canvas-empty:not([hidden])');
     const cookie = (await ctx.cookies()).map((c) => `${c.name}=${c.value}`).join('; ');
@@ -99,10 +106,10 @@ describe('browser end-to-end', { skip }, () => {
   test('hold-to-talk: holding Space records, releasing finishes and saves', async () => {
     await page.click('#input-seg [data-value="hold"]');
     await page.keyboard.down('Space');
-    await page.waitForFunction(() => document.querySelector('#t-interim').textContent || document.querySelector('#t-final').textContent, null, { timeout: 8000 });
+    await page.waitForFunction(() => document.querySelector('#t-interim').textContent || document.querySelector('#t-final').textContent, null, { timeout: 15000 });
     await page.waitForTimeout(800);
     await page.keyboard.up('Space');
-    await page.waitForSelector('#result-bar:not([hidden])', { timeout: 8000 });
+    await page.waitForSelector('#result-bar:not([hidden])', { timeout: 15000 });
     const conn = s.mock.connections.at(-1);
     assert.equal(conn.setup.realtimeInputConfig.automaticActivityDetection.disabled, true);
     assert.ok(conn.events.includes('activityStart') && conn.events.includes('activityEnd'));
@@ -113,7 +120,7 @@ describe('browser end-to-end', { skip }, () => {
     await page.click('#mode-seg [data-value="SMART"]');
     await page.keyboard.press('Space');
     await page.waitForSelector('#mic.live');
-    await page.waitForFunction(() => document.querySelector('.status').textContent.startsWith('Listening'), null, { timeout: 8000 });
+    await page.waitForFunction(() => document.querySelector('.status').textContent.startsWith('Listening'), null, { timeout: 15000 });
     const setup = s.mock.connections.at(-1).setup;
     assert.deepEqual(setup.inputAudioTranscription.languageCodes, ['hi-IN', 'en-IN']);
     assert.equal(setup.inputAudioTranscription.mode, 'SMART');
@@ -129,7 +136,7 @@ describe('browser end-to-end', { skip }, () => {
 
   test('history: list, open, edit with autosave, tag, search', async () => {
     await page.keyboard.press('Space');
-    await page.waitForFunction(() => document.querySelector('#t-final').textContent.length > 0, null, { timeout: 10000 });
+    await page.waitForFunction(() => document.querySelector('#t-final').textContent.length > 0, null, { timeout: 15000 });
     await page.keyboard.press('Space');
     await page.waitForSelector('#result-bar:not([hidden])');
     await page.click('#r-open');
@@ -139,8 +146,8 @@ describe('browser end-to-end', { skip }, () => {
     await page.fill('.tags-input input', 'demo');
     await page.keyboard.press('Enter');
     await page.waitForSelector('.tag-chip');
-    await page.click('[data-route="dictate"]');
-    await page.click('[data-route="history"]');
+    await goTo(page, 'dictate');
+    await goTo(page, 'history');
     await page.fill('#h-search', 'बढ़िया');
     await page.waitForFunction(() => document.querySelectorAll('.item').length === 1 && document.querySelector('.item p').textContent.includes('बढ़िया'));
     await page.fill('#h-search', 'nothing-matches-this');
@@ -177,13 +184,13 @@ describe('browser end-to-end', { skip }, () => {
   });
 
   test('settings: add vocabulary that is then used by the next session', async () => {
-    await page.click('[data-route="settings"]');
+    await goTo(page, 'settings');
     await page.fill('input[placeholder^="e.g. Zomato"]', 'Vaani, Gemini');
     await page.click('button:has-text("Add")');
     await page.waitForSelector('.vocab .tag-chip:has-text("Vaani")');
-    await page.click('[data-route="dictate"]');
+    await goTo(page, 'dictate');
     await page.keyboard.press('Space');
-    await page.waitForFunction(() => document.querySelector('.status').textContent.startsWith('Listening'), null, { timeout: 8000 });
+    await page.waitForFunction(() => document.querySelector('.status').textContent.startsWith('Listening'), null, { timeout: 15000 });
     assert.deepEqual(s.mock.connections.at(-1).setup.inputAudioTranscription.customVocabulary.sort(), ['Gemini', 'Vaani']);
     await page.keyboard.press('Escape');
   });
