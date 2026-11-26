@@ -1,0 +1,9 @@
+{
+  "name": "Vaani — Speech to Text",
+  "short_name": "Vaani",
+  "start_url": "/#/dictate",
+  "display": "standalone",
+  "background_color": "#0f0e0c",
+  "theme_color": "#0f0e0c",
+  "icons": [{ "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml" }]
+}
